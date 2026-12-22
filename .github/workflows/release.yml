@@ -1,0 +1,21 @@
+# Pushing a version tag (for example v1.2) tests the app, builds it and publishes a release.
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tag matches the app's version
+        run: test "v$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)" = "$GITHUB_REF_NAME"
+      - run: ./test.sh
+      - run: ./build.sh
+      - run: ditto -c -k --keepParent build/TabSaver3000.app TabSaver3000-mac.zip
+      - run: gh release create "$GITHUB_REF_NAME" TabSaver3000-mac.zip --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
