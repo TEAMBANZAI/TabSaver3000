@@ -10,13 +10,17 @@ jobs:
   test:
     uses: ./.github/workflows/test.yml
   mac:
-    runs-on: macos-latest
+    # An Intel machine, because the Apple silicon ones the tests use are often all busy.
+    # The build covers both kinds of Mac either way.
+    runs-on: macos-15-intel
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - name: Check the tag matches the app's version
         run: test "v$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)" = "$GITHUB_REF_NAME"
       - run: ./build.sh
+      - name: Check it covers both kinds of Mac
+        run: lipo build/TabSaver3000.app/Contents/MacOS/TabSaver3000 -verify_arch x86_64 arm64
       - run: ditto -c -k --keepParent build/TabSaver3000.app TabSaver3000-mac.zip
       - uses: actions/upload-artifact@v4
         with: { name: mac, path: TabSaver3000-mac.zip, if-no-files-found: error }
