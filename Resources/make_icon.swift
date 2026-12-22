@@ -1,4 +1,4 @@
-// Draws the icon: a mirror-image browser wheel with a floppy disk where the blue dot should be.
+// Draws the icon: a floppy disk whose label is a small browser window with tabs.
 // Usage: make_icon <output.iconset>
 import AppKit
 
@@ -8,64 +8,62 @@ func color(_ hex: Int) -> CGColor {
 }
 
 func draw(_ c: CGContext, size: CGFloat) {
-    c.scaleBy(x: size / 1024, y: size / 1024)
+    let scale = size / 1024
+    c.scaleBy(x: scale, y: scale)
     c.translateBy(x: 512, y: 512)
-    let R: CGFloat = 440, r: CGFloat = 220
-    func point(_ radius: CGFloat, _ degrees: CGFloat) -> CGPoint {
-        CGPoint(x: radius * cos(degrees * .pi / 180), y: radius * sin(degrees * .pi / 180))
+    func box(_ x0: CGFloat, _ y0: CGFloat, _ x1: CGFloat, _ y1: CGFloat) -> CGRect {
+        CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
     }
-    func circle(_ radius: CGFloat) -> CGRect { CGRect(x: -radius, y: -radius, width: radius * 2, height: radius * 2) }
-
-    c.saveGState()
-    c.setShadow(offset: CGSize(width: 0, height: -12 * size / 1024), blur: 28 * size / 1024,
-                color: CGColor(gray: 0, alpha: 0.35))
-    c.setFillColor(color(0xFFFFFF))
-    c.fillEllipse(in: circle(R - 2))
-    c.restoreGState()
-
-    // Each blade runs along a tangent of the inner circle; r/R = 1/2 puts its tip 60° further round.
-    for (start, fill) in [(CGFloat(-30), 0xE8453C), (90, 0xFBC116), (210, 0x2DA94F)] {
-        c.beginPath()
-        c.move(to: point(r, start))
-        c.addLine(to: point(R, start + 60))
-        c.addArc(center: .zero, radius: R, startAngle: (start + 60) * .pi / 180,
-                 endAngle: (start + 180) * .pi / 180, clockwise: false)
-        c.addLine(to: point(r, start + 120))
-        c.addArc(center: .zero, radius: r, startAngle: (start + 120) * .pi / 180,
-                 endAngle: start * .pi / 180, clockwise: true)
-        c.closePath()
-        c.setFillColor(color(fill))
+    func fill(_ rect: CGRect, _ hex: Int, radius: CGFloat = 0) {
+        c.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
+        c.setFillColor(color(hex))
         c.fillPath()
     }
 
-    c.setFillColor(color(0xFFFFFF))
-    c.fillEllipse(in: circle(r + 14))
-    c.setFillColor(color(0x1A73E8))
-    c.fillEllipse(in: circle(r - 28))
+    // Tile
+    let tile = CGPath(roundedRect: box(-412, -412, 412, 412), cornerWidth: 186, cornerHeight: 186, transform: nil)
+    c.saveGState()
+    c.setShadow(offset: CGSize(width: 0, height: -12 * scale), blur: 28 * scale, color: CGColor(gray: 0, alpha: 0.35))
+    c.addPath(tile)
+    c.setFillColor(color(0x5B2BD9))
+    c.fillPath()
+    c.restoreGState()
+    c.saveGState()
+    c.addPath(tile)
+    c.clip()
+    let shades = CGGradient(colorsSpace: nil, colors: [color(0x9B5CFF), color(0x3A1C9C)] as CFArray, locations: nil)!
+    c.drawLinearGradient(shades, start: CGPoint(x: -200, y: 412), end: CGPoint(x: 200, y: -412),
+                         options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+    c.restoreGState()
 
-    // Floppy disk
-    let d: CGFloat = 118, cut: CGFloat = 44
+    // Disk, with its corner cut off. The thick outline rounds the other corners.
+    let d: CGFloat = 256, cut: CGFloat = 92
     c.beginPath()
     c.addLines(between: [CGPoint(x: -d, y: -d), CGPoint(x: d, y: -d), CGPoint(x: d, y: d - cut),
                          CGPoint(x: d - cut, y: d), CGPoint(x: -d, y: d)])
     c.closePath()
-    c.setFillColor(color(0xFFFFFF))
-    c.setStrokeColor(color(0xFFFFFF))
-    c.setLineWidth(16)
+    c.setFillColor(color(0xFFF6EC))
+    c.setStrokeColor(color(0xFFF6EC))
+    c.setLineWidth(56)
     c.setLineJoin(.round)
     c.drawPath(using: .fillStroke)
-    c.setFillColor(color(0x174EA6))
-    c.fill(CGRect(x: -66, y: 38, width: 118, height: 88))       // shutter
-    c.fill(CGRect(x: -86, y: -126, width: 172, height: 118))    // label
-    c.setFillColor(color(0xFFFFFF))
-    c.fill(CGRect(x: 8, y: 54, width: 28, height: 56))          // shutter window
+
+    // Shutter
+    fill(box(-150, 92, 120, 284), 0xFF6B4A)
+    fill(box(36, 126, 84, 250), 0xFFF6EC, radius: 10)
+
+    // Label: two tabs on top of a page
+    fill(box(-206, -60, -36, 44), 0x3A1C9C, radius: 30)
+    fill(box(-16, -60, 124, 32), 0xB79BFF, radius: 28)
+    fill(box(-206, -240, 206, -8), 0x3A1C9C, radius: 30)
+    fill(box(-206, -60, -146, -8), 0x3A1C9C)
 
     if size >= 128 {
         let text = NSAttributedString(string: "3000", attributes: [
-            .font: NSFont.systemFont(ofSize: 58, weight: .black), .foregroundColor: NSColor.white])
+            .font: NSFont.systemFont(ofSize: 126, weight: .black), .foregroundColor: NSColor.white])
         let line = CTLineCreateWithAttributedString(text)
         let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-        c.textPosition = CGPoint(x: -width / 2, y: -88)
+        c.textPosition = CGPoint(x: -width / 2, y: -170)
         CTLineDraw(line, c)
     }
 }

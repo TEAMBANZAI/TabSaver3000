@@ -27,6 +27,26 @@ enum BackupError: LocalizedError {
     }
 }
 
+/// Where the two halves of a session live, in Chrome's profile or in a backup.
+private struct Place {
+    /// Newer versions of Chrome also keep an encrypted copy of the session in this folder,
+    /// next to Sessions, and reopen tabs from this one.
+    static let encryptedName = "Sessions_Encrypted"
+
+    let plain: URL
+    let encrypted: URL
+
+    static func backup(_ url: URL) -> Place {
+        Place(plain: url, encrypted: url.appendingPathComponent(encryptedName, isDirectory: true))
+    }
+
+    static func beside(_ sessions: URL, suffix: String = "") -> Place {
+        let parent = sessions.deletingLastPathComponent()
+        return Place(plain: parent.appendingPathComponent(sessions.lastPathComponent + suffix, isDirectory: true),
+                     encrypted: parent.appendingPathComponent(encryptedName + suffix, isDirectory: true))
+    }
+}
+
 /// Copies Chrome's Sessions folder into dated folders and back again.
 /// File names are never changed; only the enclosing folder carries the date.
 final class BackupStore {
@@ -62,7 +82,8 @@ final class BackupStore {
         return folders.compactMap { url -> Backup? in
             guard !skipped.contains(url.lastPathComponent),
                   let date = Self.folderFormat.date(from: url.lastPathComponent),
-                  let files = try? sessionFiles(in: url) else { return nil }
+                  let parts = try? files(in: .backup(url)) else { return nil }
+            let files = parts.plain + parts.encrypted
             let bytes = files.reduce(Int64(0)) {
                 $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
             }
@@ -79,8 +100,13 @@ final class BackupStore {
         return (own + extra).sorted { $0.date > $1.date }
     }
 
+    private func files(in place: Place) throws -> (plain: [URL], encrypted: [URL]) {
+        (try sessionFiles(in: place.plain), try sessionFiles(in: place.encrypted))
+    }
+
     private func sessionFiles(in folder: URL) throws -> [URL] {
-        try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+        guard fm.fileExists(atPath: folder.path) else { return [] }   // either half may be missing
+        return try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
                                    options: .skipsHiddenFiles)
             .filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
     }
@@ -105,7 +131,7 @@ final class BackupStore {
         var attempt = 1
         while true {
             do {
-                try copySession(from: source, to: partial)
+                try copySession(from: .beside(source), to: .backup(partial))
                 break
             } catch let error as CocoaError where error.isMissingFile && attempt < 3 {
                 attempt += 1
@@ -134,16 +160,22 @@ final class BackupStore {
     }
 
     /// Copies are APFS clones where possible: instant, consistent, and free until a file changes.
-    private func copySession(from: URL, to: URL) throws {
-        let files = try sessionFiles(in: from)
-        guard files.contains(where: { $0.lastPathComponent.hasPrefix("Session_") }) else {
-            throw BackupError.noSessionFiles(from.path)
+    private func copySession(from: Place, to: Place) throws {
+        let found = try files(in: from)
+        guard (found.plain + found.encrypted).contains(where: { $0.lastPathComponent.hasPrefix("Session_") }) else {
+            throw BackupError.noSessionFiles(from.plain.path)
         }
-        try? fm.removeItem(at: to)
-        try fm.createDirectory(at: to, withIntermediateDirectories: false,
+        try? fm.removeItem(at: to.encrypted)
+        try? fm.removeItem(at: to.plain)
+        try copy(found.plain, into: to.plain)
+        if !found.encrypted.isEmpty { try copy(found.encrypted, into: to.encrypted) }
+    }
+
+    private func copy(_ files: [URL], into folder: URL) throws {
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false,
                                attributes: [.posixPermissions: 0o700])
         for file in files {
-            try fm.copyItem(at: file, to: to.appendingPathComponent(file.lastPathComponent))
+            try fm.copyItem(at: file, to: folder.appendingPathComponent(file.lastPathComponent))
         }
     }
 
@@ -180,7 +212,7 @@ final class BackupStore {
             let partial = target.root.appendingPathComponent(partialPrefix + UUID().uuidString)
             defer { try? fm.removeItem(at: partial) }
             do {
-                try copySession(from: backup.url, to: partial)
+                try copySession(from: .backup(backup.url), to: .backup(partial))
             } catch BackupError.noSessionFiles {
                 continue   // emptied by hand; nothing to copy
             }
@@ -204,42 +236,46 @@ final class BackupStore {
 
     // MARK: Restoring
 
-    /// Replaces Chrome's Sessions folder with the backup's contents. Chrome must not be running.
-    /// Returns the backup taken of the session being replaced, or nil if there was nothing to save.
+    /// Replaces Chrome's session with the backup. Chrome must not be running. Returns the backup
+    /// taken of the session being replaced, or nil if there was nothing to save. A backup made
+    /// before Chrome had an encrypted copy removes that copy, or Chrome would reopen it instead.
     @discardableResult
     func restore(_ backup: Backup) throws -> Backup? {
-        let parent = source.deletingLastPathComponent()
-        let staged = parent.appendingPathComponent("Sessions.tabsaver-new")
-        let previous = parent.appendingPathComponent("Sessions.tabsaver-old")
-        defer { try? fm.removeItem(at: staged) }
+        let live = Place.beside(source)
+        let staged = Place.beside(source, suffix: ".tabsaver-new")
+        let previous = Place.beside(source, suffix: ".tabsaver-old")
+        defer { for url in [staged.plain, staged.encrypted] { try? fm.removeItem(at: url) } }
 
         do {
-            try copySession(from: backup.url, to: staged)
+            try copySession(from: .backup(backup.url), to: staged)
         } catch BackupError.noSessionFiles {
             throw BackupError.damagedBackup(backup.url.lastPathComponent)
         }
 
         var safety: Backup?
-        let hadSource = fm.fileExists(atPath: source.path)
-        if hadSource {
-            do {
-                safety = try backUp(prune: false)
-            } catch BackupError.noSessionFiles {
-                safety = nil   // nothing worth saving
-            }
-            try? fm.removeItem(at: previous)
-            try fm.moveItem(at: source, to: previous)
-        }
         do {
-            try fm.moveItem(at: staged, to: source)
+            safety = try backUp(prune: false)
+        } catch BackupError.noSessionFiles {
+            safety = nil   // nothing worth saving
+        }
+        for url in [previous.plain, previous.encrypted] { try? fm.removeItem(at: url) }
+
+        var moved: [(from: URL, to: URL)] = []
+        do {
+            for (from, to) in [(live.plain, previous.plain), (live.encrypted, previous.encrypted),
+                               (staged.plain, live.plain), (staged.encrypted, live.encrypted)]
+            where fm.fileExists(atPath: from.path) {
+                try fm.moveItem(at: from, to: to)
+                moved.append((from, to))
+            }
         } catch {
-            if hadSource {
-                do { try fm.moveItem(at: previous, to: source) }
-                catch { throw BackupError.rollbackFailed(previous.path) }
+            for step in moved.reversed() {
+                do { try fm.moveItem(at: step.to, to: step.from) }
+                catch { throw BackupError.rollbackFailed(previous.plain.deletingLastPathComponent().path) }
             }
             throw error
         }
-        try? fm.removeItem(at: previous)
+        for url in [previous.plain, previous.encrypted] { try? fm.removeItem(at: url) }
         return safety
     }
 }

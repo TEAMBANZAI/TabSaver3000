@@ -25,6 +25,7 @@ quiet xcrun lipo -create build/TabSaver3000-{x86_64,arm64} -output "$APP/Content
 quiet xcrun strip -x "$APP/Contents/MacOS/TabSaver3000"
 iconutil -c icns build/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+cp LICENSE.md "$APP/Contents/Resources/LICENSE.md"
 
 codesign --force --sign - "$APP"
 codesign --verify --strict "$APP"

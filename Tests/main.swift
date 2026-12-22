@@ -165,6 +165,33 @@ do {
     check(contents(s.source) == sessionA, "and can be restored from")
 }
 
+print("encrypted copy (newer Chrome)")
+do {
+    let s = fresh("encrypted")
+    let encrypted = s.source.deletingLastPathComponent().appendingPathComponent("Sessions_Encrypted")
+    clock = at("2026-12-01 00.00.00")
+    write(sessionA, to: s.source)
+    let old = try! s.backUp()
+    write(["Session_9": "secret"], to: encrypted)
+    clock += 3600
+    let both = try! s.backUp()
+    check(both.fileCount == 3 && contents(both.url.appendingPathComponent("Sessions_Encrypted")) == ["Session_9": "secret"],
+          "both folders are backed up")
+    let folder = tmp.appendingPathComponent("encrypted/copy"); write([:], to: folder)
+    try! s.copyAll(to: folder)
+    try! s.restore(old)
+    check(contents(s.source) == sessionA && !fm.fileExists(atPath: encrypted.path), "an older backup removes the newer encrypted copy")
+    try! fm.removeItem(at: s.root)
+    let copy = s.list(including: folder).first { $0.url.lastPathComponent == both.url.lastPathComponent }!
+    try! s.restore(copy)
+    check(contents(s.source) == sessionA && contents(encrypted) == ["Session_9": "secret"], "both are restored, even from the second folder")
+    check(try! Set(fm.contentsOfDirectory(atPath: s.source.deletingLastPathComponent().path)) == ["Sessions", "Sessions_Encrypted"],
+          "nothing else is left behind")
+    try! fm.removeItem(at: s.source)
+    clock += 3600
+    check((try? s.backUp())?.fileCount == 1, "works if Chrome ever keeps only the encrypted folder")
+}
+
 try? fm.removeItem(at: tmp)
 print(failures == 0 ? "All tests passed." : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

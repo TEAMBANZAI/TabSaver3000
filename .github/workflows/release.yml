@@ -1,21 +1,47 @@
-# Pushing a version tag (for example v1.2) tests the app, builds it and publishes a release.
+# Pushing a version tag (for example v1.3) tests and builds every version of the app and
+# publishes them as a release. The tag's message becomes the release notes.
 name: Release
 on:
   push:
     tags: ['v*']
 permissions:
-  contents: write
+  contents: read
 jobs:
+  test:
+    uses: ./.github/workflows/test.yml
   mac:
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Check the tag matches the app's version
         run: test "v$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)" = "$GITHUB_REF_NAME"
-      - run: ./test.sh
       - run: ./build.sh
       - run: ditto -c -k --keepParent build/TabSaver3000.app TabSaver3000-mac.zip
-      - run: gh release create "$GITHUB_REF_NAME" TabSaver3000-mac.zip --generate-notes
+      - uses: actions/upload-artifact@v4
+        with: { name: mac, path: TabSaver3000-mac.zip, if-no-files-found: error }
+  desktop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: { go-version-file: desktop/go.mod, cache-dependency-path: desktop/go.sum }
+      - run: ./desktop/build.sh "${GITHUB_REF_NAME#v}"
+      - uses: actions/upload-artifact@v4
+        with: { name: desktop, path: desktop/dist/*, if-no-files-found: error }
+  publish:
+    needs: [test, mac, desktop]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - run: git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+      - uses: actions/download-artifact@v4
+        with: { path: downloads, merge-multiple: true }
+      - run: cd downloads && sha256sum * > checksums.txt && cat checksums.txt
+      - run: gh release create "$GITHUB_REF_NAME" downloads/* --title "TabSaver3000 ${GITHUB_REF_NAME#v}" --notes-from-tag
         env:
           GH_TOKEN: ${{ github.token }}

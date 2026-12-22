@@ -1,0 +1,59 @@
+# Tests every version of the app, including backing up and restoring a real Chrome.
+name: Test
+on:
+  push:
+    branches: ['**']
+    paths-ignore: ['**.md']
+  pull_request:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: ./test.sh
+      - run: ./build.sh
+      - uses: actions/setup-go@v6
+        with: { go-version-file: desktop/go.mod, cache-dependency-path: desktop/go.sum }
+      - name: Real Chrome
+        run: |
+          mkdir "$RUNNER_TEMP/bin"
+          printf '#!/bin/sh\nexec "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --use-mock-keychain "$@"\n' > "$RUNNER_TEMP/bin/google-chrome"
+          chmod +x "$RUNNER_TEMP/bin/google-chrome"
+          cd desktop && PATH="$RUNNER_TEMP/bin:$PATH" go test -tags chrome -run Chrome -v .
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults: { run: { working-directory: desktop } }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: { go-version-file: desktop/go.mod, cache-dependency-path: desktop/go.sum }
+      - run: go vet ./... && go test ./...
+      - name: Real Chrome
+        run: xvfb-run -a go test -tags chrome -run Chrome -v .
+      - name: Tray app
+        if: ${{ !cancelled() }}
+        run: go build -o /tmp/tabsaver3000 . && xvfb-run -a dbus-run-session -- ./tray_test.sh /tmp/tabsaver3000
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults: { run: { working-directory: desktop, shell: pwsh } }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: { go-version-file: desktop/go.mod, cache-dependency-path: desktop/go.sum }
+      - run: go vet ./... && go test ./...
+      - name: Real Chrome
+        run: go test -tags chrome -run Chrome -v .
+      - name: Tray app
+        if: ${{ !cancelled() }}
+        run: |
+          go build -ldflags "-H windowsgui" -o "$env:RUNNER_TEMP\TabSaver3000.exe" .
+          ./tray_test.ps1 "$env:RUNNER_TEMP\TabSaver3000.exe"
